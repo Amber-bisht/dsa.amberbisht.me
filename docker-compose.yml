@@ -1,0 +1,119 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dsa_platform}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-dsa_platform}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dsa_platform?schema=public}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      PORT: 4000
+      MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-5}
+      JOB_LEASE_TTL_MS: ${JOB_LEASE_TTL_MS:-300000}
+      API_JWT_SECRET: ${API_JWT_SECRET}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+    ports:
+      - "4000:4000"
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      cpp-runner:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dsa_platform?schema=public}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      RUNNER_IMAGE: ${RUNNER_IMAGE:-dsa-cpp-runner:latest}
+      RUNNER_VOLUME_NAME: ${RUNNER_VOLUME_NAME:-dsa-runner-data}
+      RUNNER_TIME_LIMIT_MS: ${RUNNER_TIME_LIMIT_MS:-2000}
+      RUNNER_MEMORY_LIMIT_MB: ${RUNNER_MEMORY_LIMIT_MB:-256}
+      RUNNER_CPU_LIMIT: ${RUNNER_CPU_LIMIT:-0.5}
+      JOB_LEASE_TTL_MS: ${JOB_LEASE_TTL_MS:-300000}
+      MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-5}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner-data:/runner-data
+
+  frontend:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:4000}
+      INTERNAL_API_BASE_URL: ${INTERNAL_API_BASE_URL:-http://api:4000}
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-replace-with-a-long-random-secret}
+      AUTH_URL: ${AUTH_URL:-http://localhost:3000}
+      AUTH_SECRET: ${AUTH_SECRET:-replace-with-a-long-random-secret}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      API_JWT_SECRET: ${API_JWT_SECRET}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-admin@example.com}
+    ports:
+      - "3000:3000"
+
+  cpp-runner:
+    build:
+      context: .
+      dockerfile: docker/cpp-runner/Dockerfile
+    image: ${RUNNER_IMAGE:-dsa-cpp-runner:latest}
+    command: ["sleep", "infinity"]
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+  runner-data:
+    name: ${RUNNER_VOLUME_NAME:-dsa-runner-data}
